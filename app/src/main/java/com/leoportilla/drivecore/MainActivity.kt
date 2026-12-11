@@ -27,6 +27,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -79,6 +81,10 @@ private fun DriveCoreScreen() {
     var status by remember { mutableStateOf("Pronto para conectar") }
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var showAllDevices by remember { mutableStateOf(false) }
+    var uconnectMenuExpanded by remember { mutableStateOf(false) }
+    var selectedUconnectAddress by remember {
+        mutableStateOf(context.getSharedPreferences("drivecore", 0).getString("uconnect_address", null))
+    }
     var reading by remember { mutableStateOf(ObdReading()) }
     var connected by remember { mutableStateOf(false) }
     var tripActive by remember { mutableStateOf(false) }
@@ -234,6 +240,38 @@ private fun DriveCoreScreen() {
                 }
                 if (devices.isNotEmpty()) {
                     item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = DrivePanel),
+                            shape = RoundedCornerShape(18.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, DriveLine)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CONEXÃO AUTOMÁTICA", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                                Text("Bluetooth do veículo (Uconnect)", color = DriveWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                val selectedDevice = devices.firstOrNull { it.address == selectedUconnectAddress }
+                                Text(
+                                    selectedDevice?.let { try { it.name ?: it.address } catch (_: SecurityException) { it.address } }
+                                        ?: "Nenhum veículo selecionado",
+                                    color = if (selectedDevice != null) DriveGreen else DriveMuted,
+                                    fontSize = 13.sp
+                                )
+                                BoxForUconnectSelector(
+                                    expanded = uconnectMenuExpanded,
+                                    onExpandedChange = { uconnectMenuExpanded = it },
+                                    devices = devices,
+                                    selectedAddress = selectedUconnectAddress,
+                                    onSelect = { device ->
+                                        selectedUconnectAddress = device.address
+                                        context.getSharedPreferences("drivecore", 0).edit()
+                                            .putString("uconnect_address", device.address).apply()
+                                        uconnectMenuExpanded = false
+                                    }
+                                )
+                                Text("Escolha o Bluetooth do Jeep uma vez. O DriveCore salvará essa preferência para usar no início automático das viagens.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                    item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(if (likelyObdDevices.isEmpty()) "DISPOSITIVOS PAREADOS" else "ADAPTADORES OBD2", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
                             Text(if (showAllDevices) "FILTRAR OBD2" else "VER TODOS", color = DriveGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold,
@@ -282,6 +320,30 @@ private fun DriveCoreScreen() {
                     Text("Leituras dependem dos PIDs suportados pelo veículo e pelo adaptador. '--' significa que ainda não recebemos uma resposta válida.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
                     Spacer(Modifier.height(10.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxForUconnectSelector(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    devices: List<BluetoothDevice>,
+    selectedAddress: String?,
+    onSelect: (BluetoothDevice) -> Unit
+) {
+    androidx.compose.foundation.layout.Box {
+        OutlinedButton(onClick = { onExpandedChange(true) }, modifier = Modifier.fillMaxWidth()) {
+            Text("ESCOLHER DISPOSITIVO")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            devices.forEach { device ->
+                val name = try { device.name?.takeIf { it.isNotBlank() } ?: device.address } catch (_: SecurityException) { device.address }
+                DropdownMenuItem(
+                    text = { Text(if (device.address == selectedAddress) "✓ $name" else name) },
+                    onClick = { onSelect(device) }
+                )
             }
         }
     }
