@@ -54,7 +54,6 @@ class Obd2Manager(
                         connection.connect()
                     }
 
-                    connection.soTimeout = 450
                     onStatus("Bluetooth conectado. Preparando ELM327…")
                     initializeAdapter()
                     val protocol = command("ATDP", 1800)
@@ -168,16 +167,22 @@ class Obd2Manager(
         val result = StringBuilder()
         val buffer = ByteArray(128)
         val started = System.currentTimeMillis()
+        var lastByteAt = started
         while (running && System.currentTimeMillis() - started < waitMs) {
-            try {
-                val count = input.read(buffer)
+            val available = input.available()
+            if (available > 0) {
+                val count = input.read(buffer, 0, minOf(buffer.size, available))
                 if (count < 0) throw IOException("O adaptador encerrou a conexão.")
                 if (count > 0) {
                     result.append(String(buffer, 0, count, Charsets.US_ASCII))
+                    lastByteAt = System.currentTimeMillis()
                     if (result.contains(">")) break
                 }
-            } catch (_: SocketTimeoutException) {
-                if (result.isNotEmpty() && System.currentTimeMillis() - started > 350) break
+            } else {
+                if (result.isNotEmpty() && System.currentTimeMillis() - lastByteAt > 250) break
+                try { Thread.sleep(20) } catch (_: InterruptedException) {
+                    throw IOException("Leitura Bluetooth interrompida.")
+                }
             }
         }
         if (result.isEmpty()) throw IOException("Tempo esgotado aguardando resposta do ELM327.")
