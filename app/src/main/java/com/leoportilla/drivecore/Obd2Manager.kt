@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -25,105 +26,185 @@ class Obd2Manager(
     }
 
     @Volatile private var running = false
+    @Volatile private var userRequestedDisconnect = false
     @Volatile private var socket: BluetoothSocket? = null
+    @Volatile private var worker: Thread? = null
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun connect(device: BluetoothDevice) {
         if (running) return
-        thread(name = "DriveCore-OBD2") {
-            try {
-                onStatus("Conectando a ${device.name ?: "adaptador"}…")
-                val connection = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                socket = connection
-                connection.connect()
-                connection.soTimeout = 2500
-                onStatus("Adaptador conectado. Inicializando ELM327…")
-
-                sendCommand("ATZ", 4500)
-                sendCommand("ATE0")
-                sendCommand("ATL0")
-                sendCommand("ATS0")
-                sendCommand("ATH0")
-                sendCommand("ATSP0")
-                val protocol = sendCommand("ATDP")
-                if (protocol.contains("UNABLE", true) || protocol.contains("ERROR", true)) {
-                    throw IOException("O adaptador conectou, mas não conseguiu identificar o protocolo OBD2.")
-                }
-
-                running = true
-                onStatus("OBD2 pronto • ${protocol.trim().ifBlank { "protocolo automático" }}")
-                var current = ObdReading()
-
-                while (running && connection.isConnected) {
-                    val rpm = parsePid(sendCommand("010C"), "410C")?.let {
-                        if (it.size >= 2) ((it[0] * 256) + it[1]) / 4 else null
+        running = true
+        userRequestedDisconnect = false
+        worker = thread(name = "DriveCore-OBD2") {
+            var attempt = 0
+            while (running && !userRequestedDisconnect) {
+                var connection: BluetoothSocket? = null
+                try {
+                    attempt++
+                    onStatus(if (attempt == 1) "Conectando ao ELM327…" else "Reconectando ao ELM327 (tentativa $attempt)…")
+                    try {
+                        connection = device.createRfcommSocketToServiceRecord(SPP_UUID)
+                        socket = connection
+                        connection.connect()
+                    } catch (secureError: Exception) {
+                        try { connection?.close() } catch (_: Exception) { }
+                        connection = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                        socket = connection
+                        connection.connect()
                     }
-                    val speed = parsePid(sendCommand("010D"), "410D")?.firstOrNull()
-                    val coolant = parsePid(sendCommand("0105"), "4105")?.firstOrNull()?.minus(40)
-                    val load = parsePid(sendCommand("0104"), "4104")?.firstOrNull()
-                        ?.let { (it * 100) / 255 }
-                    val throttle = parsePid(sendCommand("0111"), "4111")?.firstOrNull()
-                        ?.let { (it * 100) / 255 }
 
-                    current = ObdReading(
-                        rpm = rpm ?: current.rpm,
-                        speedKmh = speed ?: current.speedKmh,
-                        coolantC = coolant ?: current.coolantC,
-                        engineLoadPercent = load ?: current.engineLoadPercent,
-                        throttlePercent = throttle ?: current.throttlePercent
-                    )
-                    onReading(current)
+                    connection.soTimeout = 450
+                    onStatus("Bluetooth conectado. Preparando ELM327…")
+                    initializeAdapter()
+                    val protocol = command("ATDP", 1800)
+                    if (protocol.contains("UNABLE", true) || protocol.contains("ERROR", true)) {
+                        throw IOException("Não foi possível identificar o protocolo do veículo.")
+                    }
+
+                    attempt = 0
+                    onStatus("OBD2 pronto • ${protocol.ifBlank { "protocolo automático" }}")
+                    pollVehicle(connection)
+                    if (running && !userRequestedDisconnect) {
+                        throw IOException("A conexão Bluetooth foi interrompida.")
+                    }
+                } catch (e: SecurityException) {
+                    running = false
+                    onStatus("Permissão Bluetooth não concedida.")
+                } catch (e: Exception) {
+                    if (running && !userRequestedDisconnect) {
+                        onStatus("Conexão perdida: ${e.message ?: "sem resposta do adaptador"}. Tentando novamente…")
+                        try { Thread.sleep(reconnectDelay(attempt)) } catch (_: InterruptedException) { }
+                    }
+                } finally {
+                    try { connection?.close() } catch (_: Exception) { }
+                    if (socket === connection) socket = null
                 }
-            } catch (e: SecurityException) {
-                onStatus("Permissão Bluetooth não concedida.")
-            } catch (e: Exception) {
-                onStatus("Falha OBD2: ${e.message ?: "verifique o adaptador"}")
-            } finally {
-                running = false
-                try { socket?.close() } catch (_: Exception) { }
-                socket = null
             }
+            running = false
+            if (userRequestedDisconnect) onStatus("Desconectado")
         }
     }
 
-    private fun sendCommand(command: String, waitMs: Int = 1200): String {
-        val activeSocket = socket ?: throw IOException("Socket Bluetooth fechado.")
-        val output = activeSocket.outputStream
+    private fun reconnectDelay(attempt: Int): Long =
+        when {
+            attempt <= 1 -> 1000L
+            attempt == 2 -> 2000L
+            attempt == 3 -> 4000L
+            else -> 8000L
+        }
+
+    private fun initializeAdapter() {
+        command("ATZ", 5000)
+        command("ATE0")
+        command("ATL0")
+        command("ATS0")
+        command("ATH0")
+        command("ATAT1")
+        command("ATST32")
+        command("ATSP0", 2500)
+    }
+
+    private fun pollVehicle(connection: BluetoothSocket) {
+        var last = ObdReading()
+        var consecutiveEmptyCycles = 0
+        while (running && !userRequestedDisconnect && connection.isConnected) {
+            val rpmBytes = pid("010C", "410C")
+            val speedBytes = pid("010D", "410D")
+            val coolantBytes = pid("0105", "4105")
+            val loadBytes = pid("0104", "4104")
+            val throttleBytes = pid("0111", "4111")
+
+            val next = ObdReading(
+                rpm = rpmBytes?.takeIf { it.size >= 2 }?.let { ((it[0] * 256) + it[1]) / 4 },
+                speedKmh = speedBytes?.firstOrNull(),
+                coolantC = coolantBytes?.firstOrNull()?.minus(40),
+                engineLoadPercent = loadBytes?.firstOrNull()?.let { (it * 100) / 255 },
+                throttlePercent = throttleBytes?.firstOrNull()?.let { (it * 100) / 255 }
+            )
+
+            val valid = listOf(next.rpm, next.speedKmh, next.coolantC, next.engineLoadPercent, next.throttlePercent).any { it != null }
+            if (valid) {
+                last = next
+                consecutiveEmptyCycles = 0
+                onReading(next)
+            } else {
+                consecutiveEmptyCycles++
+                if (consecutiveEmptyCycles >= 3) {
+                    throw IOException("O adaptador não respondeu aos comandos OBD2.")
+                }
+            }
+        }
+        if (running && !userRequestedDisconnect) throw IOException("Socket Bluetooth fechado.")
+    }
+
+    private fun pid(command: String, header: String): List<Int>? {
+        val response = command(command, 1600)
+        if (response.contains("UNABLE", true) || response.contains("STOPPED", true)) {
+            throw IOException("O veículo não respondeu ao comando $command.")
+        }
+        return parsePid(response, header)
+    }
+
+    @Synchronized
+    private fun command(command: String, waitMs: Int = 1400): String {
+        val activeSocket = socket ?: throw IOException("Socket Bluetooth indisponível.")
+        if (!activeSocket.isConnected) throw IOException("Bluetooth desconectado.")
         val input = activeSocket.inputStream
+        val output = activeSocket.outputStream
+
+        // Remove bytes left by a previous response before sending a new ELM command.
+        try {
+            val stale = ByteArray(256)
+            while (input.available() > 0) {
+                val count = input.read(stale, 0, minOf(stale.size, input.available()))
+                if (count <= 0) break
+            }
+        } catch (_: SocketTimeoutException) { }
+
         output.write((command + "\r").toByteArray(Charsets.US_ASCII))
         output.flush()
 
         val result = StringBuilder()
         val buffer = ByteArray(128)
         val started = System.currentTimeMillis()
-        while (System.currentTimeMillis() - started < waitMs) {
+        while (running && System.currentTimeMillis() - started < waitMs) {
             try {
                 val count = input.read(buffer)
-                if (count < 0) break
-                val part = String(buffer, 0, count, Charsets.US_ASCII)
-                result.append(part)
-                if (result.contains(">")) break
-            } catch (_: java.net.SocketTimeoutException) {
-                if (result.isNotEmpty()) break
+                if (count < 0) throw IOException("O adaptador encerrou a conexão.")
+                if (count > 0) {
+                    result.append(String(buffer, 0, count, Charsets.US_ASCII))
+                    if (result.contains(">")) break
+                }
+            } catch (_: SocketTimeoutException) {
+                if (result.isNotEmpty() && System.currentTimeMillis() - started > 350) break
             }
         }
-        return result.toString().replace(">", "").trim()
+        if (result.isEmpty()) throw IOException("Tempo esgotado aguardando resposta do ELM327.")
+        return result.toString()
+            .replace(">", "")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
     }
 
     private fun parsePid(response: String, header: String): List<Int>? {
-        val clean = response.uppercase()
-            .replace(Regex("[^0-9A-F]"), "")
+        val clean = response.uppercase().replace(Regex("[^0-9A-F]"), "")
         val index = clean.indexOf(header)
         if (index < 0) return null
         val payload = clean.substring(index + header.length)
         if (payload.length < 2 || payload.length % 2 != 0) return null
         return payload.chunked(2).mapNotNull { it.toIntOrNull(16) }
+            .takeIf { it.isNotEmpty() }
     }
 
+    @Synchronized
     fun disconnect() {
+        userRequestedDisconnect = true
         running = false
         try { socket?.close() } catch (_: Exception) { }
         socket = null
+        worker?.interrupt()
         onStatus("Desconectado")
     }
 }
