@@ -4,6 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +87,8 @@ private fun DriveCoreScreen() {
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var showAllDevices by remember { mutableStateOf(false) }
     var uconnectMenuExpanded by remember { mutableStateOf(false) }
+    var uconnectConnected by remember { mutableStateOf(false) }
+    var uconnectStatus by remember { mutableStateOf("Aguardando conexão com o rádio") }
     var selectedUconnectAddress by remember {
         mutableStateOf(context.getSharedPreferences("drivecore", 0).getString("uconnect_address", null))
     }
@@ -114,6 +121,50 @@ private fun DriveCoreScreen() {
             }
         } catch (_: SecurityException) {
             status = "Permissão Bluetooth necessária."
+        }
+    }
+
+    DisposableEffect(selectedUconnectAddress, hasPermission) {
+        if (selectedUconnectAddress == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission)) {
+            uconnectConnected = false
+            uconnectStatus = if (selectedUconnectAddress == null) "Selecione o Uconnect" else "Permissão Bluetooth necessária"
+            onDispose { }
+        } else {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent?.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent?.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    if (device?.address == selectedUconnectAddress) {
+                        when (intent?.action) {
+                            BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                                uconnectConnected = true
+                                uconnectStatus = "Uconnect conectado"
+                            }
+                            BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                                uconnectConnected = false
+                                uconnectStatus = "Uconnect desconectado"
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(receiver, filter)
+            }
+            onDispose {
+                try { context.unregisterReceiver(receiver) } catch (_: IllegalArgumentException) { }
+            }
         }
     }
 
@@ -255,6 +306,12 @@ private fun DriveCoreScreen() {
                                     color = if (selectedDevice != null) DriveGreen else DriveMuted,
                                     fontSize = 13.sp
                                 )
+                                Text(
+                                    if (uconnectConnected) "● UCONNECT CONECTADO" else "● ${uconnectStatus.uppercase(Locale.ROOT)}",
+                                    color = if (uconnectConnected) DriveGreen else DriveMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 BoxForUconnectSelector(
                                     expanded = uconnectMenuExpanded,
                                     onExpandedChange = { uconnectMenuExpanded = it },
@@ -267,7 +324,7 @@ private fun DriveCoreScreen() {
                                         uconnectMenuExpanded = false
                                     }
                                 )
-                                Text("Escolha o Bluetooth do Jeep uma vez. O DriveCore salvará essa preferência para usar no início automático das viagens.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                                Text("Selecione o Bluetooth do Jeep. Para testar, deixe o app aberto e reconecte o rádio; o estado aparecerá aqui.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
                             }
                         }
                     }
