@@ -27,8 +27,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -333,19 +333,40 @@ private fun BoxForUconnectSelector(
     selectedAddress: String?,
     onSelect: (BluetoothDevice) -> Unit
 ) {
-    androidx.compose.foundation.layout.Box {
-        OutlinedButton(onClick = { onExpandedChange(true) }, modifier = Modifier.fillMaxWidth()) {
-            Text("ESCOLHER DISPOSITIVO")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
-            devices.forEach { device ->
-                val name = try { device.name?.takeIf { it.isNotBlank() } ?: device.address } catch (_: SecurityException) { device.address }
-                DropdownMenuItem(
-                    text = { Text(if (device.address == selectedAddress) "✓ $name" else name) },
-                    onClick = { onSelect(device) }
-                )
-            }
-        }
+    OutlinedButton(onClick = { onExpandedChange(true) }, modifier = Modifier.fillMaxWidth()) {
+        Text("ESCOLHER DISPOSITIVO")
+    }
+    if (expanded) {
+        AlertDialog(
+            onDismissRequest = { onExpandedChange(false) },
+            title = { Text("Escolha o Bluetooth do veículo") },
+            text = {
+                LazyColumn {
+                    items(devices) { device ->
+                        val name = try {
+                            device.name?.takeIf { it.isNotBlank() } ?: device.address
+                        } catch (_: SecurityException) {
+                            device.address
+                        }
+                        TextButton(
+                            onClick = { onSelect(device) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = (if (device.address == selectedAddress) "✓  " else "") + name,
+                                color = if (device.address == selectedAddress) DriveGreen else DriveWhite
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onExpandedChange(false) }) { Text("FECHAR") }
+            },
+            containerColor = DrivePanel,
+            titleContentColor = DriveWhite,
+            textContentColor = DriveWhite
+        )
     }
 }
 
