@@ -54,7 +54,8 @@ class Obd2Manager(
                         connection.connect()
                     }
 
-                    onStatus("Bluetooth conectado. Preparando ELM327…")
+                    onStatus("Bluetooth conectado. Aguardando o ELM327 iniciar…")
+                    try { Thread.sleep(1200) } catch (_: InterruptedException) { throw IOException("Conexão interrompida.") }
                     initializeAdapter()
                     val protocol = command("ATDP", 1800)
                     if (protocol.contains("UNABLE", true) || protocol.contains("ERROR", true)) {
@@ -87,14 +88,15 @@ class Obd2Manager(
 
     private fun reconnectDelay(attempt: Int): Long =
         when {
-            attempt <= 1 -> 1000L
-            attempt == 2 -> 2000L
-            attempt == 3 -> 4000L
-            else -> 8000L
+            attempt <= 1 -> 3000L
+            attempt == 2 -> 5000L
+            attempt == 3 -> 8000L
+            else -> 12000L
         }
 
     private fun initializeAdapter() {
-        command("ATZ", 5000)
+        command("ATZ", 6000)
+        try { Thread.sleep(700) } catch (_: InterruptedException) { throw IOException("Inicialização interrompida.") }
         command("ATE0")
         command("ATL0")
         command("ATS0")
@@ -156,10 +158,14 @@ class Obd2Manager(
         try {
             val stale = ByteArray(256)
             while (input.available() > 0) {
-                val count = input.read(stale, 0, minOf(stale.size, input.available()))
+                val available = input.available()
+                if (available <= 0) break
+                val count = input.read(stale, 0, minOf(stale.size, available))
                 if (count <= 0) break
             }
-        } catch (_: SocketTimeoutException) { }
+        } catch (e: IOException) {
+            throw IOException("Falha lendo o Bluetooth antes do comando: ${e.message ?: "socket fechado"}")
+        }
 
         output.write((command + "\r").toByteArray(Charsets.US_ASCII))
         output.flush()
@@ -169,9 +175,13 @@ class Obd2Manager(
         val started = System.currentTimeMillis()
         var lastByteAt = started
         while (running && System.currentTimeMillis() - started < waitMs) {
-            val available = input.available()
+            val available = try { input.available() } catch (e: IOException) {
+                throw IOException("Leitura Bluetooth falhou: ${e.message ?: "socket fechado"}")
+            }
             if (available > 0) {
-                val count = input.read(buffer, 0, minOf(buffer.size, available))
+                val count = try { input.read(buffer, 0, minOf(buffer.size, available)) } catch (e: IOException) {
+                    throw IOException("O adaptador encerrou a leitura Bluetooth: ${e.message ?: "conexão perdida"}")
+                }
                 if (count < 0) throw IOException("O adaptador encerrou a conexão.")
                 if (count > 0) {
                     result.append(String(buffer, 0, count, Charsets.US_ASCII))
