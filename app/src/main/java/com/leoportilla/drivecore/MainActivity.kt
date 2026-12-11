@@ -78,6 +78,7 @@ private fun DriveCoreScreen() {
     }
     var status by remember { mutableStateOf("Pronto para conectar") }
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+    var showAllDevices by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(ObdReading()) }
     var connected by remember { mutableStateOf(false) }
     var tripActive by remember { mutableStateOf(false) }
@@ -109,6 +110,12 @@ private fun DriveCoreScreen() {
             status = "Permissão Bluetooth necessária."
         }
     }
+
+    val likelyObdDevices = devices.filter { device ->
+        val name = try { device.name.orEmpty().uppercase(Locale.ROOT) } catch (_: SecurityException) { "" }
+        listOf("OBD", "ELM", "V-LINK", "VGATE", "VIECAR", "OBDLINK", "KONNWEI", "CARISTA", "V-LINKER").any { name.contains(it) }
+    }
+    val displayedDevices = if (showAllDevices || likelyObdDevices.isEmpty()) devices else likelyObdDevices
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -226,8 +233,22 @@ private fun DriveCoreScreen() {
                     }
                 }
                 if (devices.isNotEmpty()) {
-                    item { Text("ADAPTADORES PAREADOS", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp) }
-                    items(devices) { device ->
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(if (likelyObdDevices.isEmpty()) "DISPOSITIVOS PAREADOS" else "ADAPTADORES OBD2", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Text(if (showAllDevices) "FILTRAR OBD2" else "VER TODOS", color = DriveGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(4.dp).then(Modifier))
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = { showAllDevices = !showAllDevices }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showAllDevices) "MOSTRAR SÓ OBD2" else "MOSTRAR TODOS OS DISPOSITIVOS")
+                        }
+                        if (likelyObdDevices.isEmpty()) {
+                            Text("Não encontrei um nome típico de adaptador OBD2. Confira se o ELM327 está pareado e use a lista completa.", color = DriveMuted, fontSize = 11.sp)
+                        }
+                    }
+                    items(displayedDevices) { device ->
                         PairedDeviceRow(device = device, onConnect = { connectTo(device) })
                     }
                 }
