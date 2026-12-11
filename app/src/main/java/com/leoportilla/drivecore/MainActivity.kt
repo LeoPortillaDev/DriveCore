@@ -1,8 +1,17 @@
 package com.leoportilla.drivecore
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,27 +20,246 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    DriveCoreDashboard()
+        setContent { DriveCoreScreen() }
+    }
+}
+
+private val DriveBlack = Color(0xFF080808)
+private val DrivePanel = Color(0xFF171717)
+private val DriveLine = Color(0xFF303030)
+private val DriveWhite = Color(0xFFF5F5F5)
+private val DriveMuted = Color(0xFF9B9B9B)
+private val DriveGreen = Color(0xFF80CBC4)
+
+@Composable
+private fun DriveCoreScreen() {
+    val context = LocalContext.current
+    val activity = context as ComponentActivity
+    val bluetoothManager = remember { context.getSystemService(BluetoothManager::class.java) }
+    val bluetoothAdapter = remember { bluetoothManager?.adapter }
+
+    var hasPermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.BLUETOOTH_CONNECT
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var status by remember { mutableStateOf("Pronto para conectar") }
+    var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+    var reading by remember { mutableStateOf(ObdReading()) }
+    var connected by remember { mutableStateOf(false) }
+    var tripActive by remember { mutableStateOf(false) }
+    var tripDistance by remember { mutableStateOf(0.0) }
+    var tripStartMs by remember { mutableStateOf<Long?>(null) }
+    var stoppedSinceMs by remember { mutableStateOf<Long?>(null) }
+    var previousSampleMs by remember { mutableStateOf<Long?>(null) }
+    var previousSpeed by remember { mutableStateOf<Int?>(null) }
+    var manager by remember { mutableStateOf<Obd2Manager?>(null) }
+
+    fun loadPairedDevices() {
+        if (bluetoothAdapter == null) {
+            status = "Este aparelho não possui Bluetooth."
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission) {
+            status = "Autorize o Bluetooth para localizar seus adaptadores pareados."
+            return
+        }
+        try {
+            devices = bluetoothAdapter.bondedDevices?.toList()?.sortedBy { it.name ?: it.address }
+                ?: emptyList()
+            status = if (devices.isEmpty()) {
+                "Nenhum adaptador pareado. Pareie o ELM327 nas configurações Bluetooth do Android."
+            } else {
+                "${devices.size} dispositivo(s) pareado(s)."
+            }
+        } catch (_: SecurityException) {
+            status = "Permissão Bluetooth necessária."
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (granted) loadPairedDevices() else status = "Permissão Bluetooth negada."
+    }
+
+    fun requestBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission) {
+            permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            loadPairedDevices()
+        }
+    }
+
+    fun connectTo(device: BluetoothDevice) {
+        manager?.disconnect()
+        connected = false
+        reading = ObdReading()
+        manager = Obd2Manager(
+            onStatus = { message ->
+                activity.runOnUiThread {
+                    status = message
+                    connected = message.startsWith("OBD2 pronto")
+                }
+            },
+            onReading = { sample ->
+                activity.runOnUiThread {
+                    reading = sample
+                    val now = System.currentTimeMillis()
+                    val speed = sample.speedKmh
+                    if (speed != null) {
+                        val lastTime = previousSampleMs
+                        val lastSpeed = previousSpeed
+                        if (tripActive && lastTime != null && lastSpeed != null) {
+                            val hours = (now - lastTime).coerceAtMost(15000L) / 3600000.0
+                            tripDistance += ((lastSpeed + speed) / 2.0) * hours
+                        }
+                        if (speed >= 5) {
+                            if (!tripActive) {
+                                tripActive = true
+                                tripStartMs = now
+                                tripDistance = 0.0
+                            }
+                            stoppedSinceMs = null
+                        } else if (tripActive) {
+                            if (stoppedSinceMs == null) stoppedSinceMs = now
+                            if (now - (stoppedSinceMs ?: now) >= 180000L) {
+                                tripActive = false
+                                tripStartMs = null
+                                stoppedSinceMs = null
+                                previousSampleMs = null
+                                previousSpeed = null
+                                status = "Viagem encerrada automaticamente após 3 min parado."
+                            }
+                        }
+                        previousSampleMs = now
+                        previousSpeed = speed
+                    }
+                }
+            }
+        )
+        manager?.connect(device)
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = DriveWhite,
+            onPrimary = DriveBlack,
+            secondary = DriveGreen,
+            background = DriveBlack,
+            onBackground = DriveWhite,
+            surface = DrivePanel,
+            onSurface = DriveWhite,
+            surfaceVariant = Color(0xFF222222),
+            onSurfaceVariant = DriveMuted,
+            outline = DriveLine
+        )
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = DriveBlack) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().background(DriveBlack).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column {
+                            Text("DRIVECORE", color = DriveWhite, fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                            Text("COMPUTADOR DE BORDO", color = DriveMuted, fontSize = 10.sp, letterSpacing = 2.sp)
+                        }
+                        Text(if (connected) "● ONLINE" else "● OFFLINE", color = if (connected) DriveGreen else DriveMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = DrivePanel),
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, DriveLine)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("CONEXÃO OBD2", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Text(status, color = DriveWhite, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { requestBluetoothPermission() }, colors = ButtonDefaults.buttonColors(containerColor = DriveWhite, contentColor = DriveBlack)) {
+                                    Text("DISPOSITIVOS")
+                                }
+                                OutlinedButton(onClick = {
+                                    manager?.disconnect()
+                                    connected = false
+                                }) { Text("DESCONECTAR", color = DriveWhite) }
+                            }
+                            Text("Mostramos dispositivos já pareados no Android. Se o adaptador não aparecer, pareie-o primeiro nas configurações Bluetooth do celular.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                    }
+                }
+                if (devices.isNotEmpty()) {
+                    item { Text("ADAPTADORES PAREADOS", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp) }
+                    items(devices) { device ->
+                        PairedDeviceRow(device = device, onConnect = { connectTo(device) })
+                    }
+                }
+                item {
+                    Text("DADOS DO VEÍCULO", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LiveMetric("VELOCIDADE", reading.speedKmh?.let { "$it km/h" } ?: "--", Modifier.weight(1f))
+                        LiveMetric("RPM", reading.rpm?.toString() ?: "--", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LiveMetric("ÁGUA", reading.coolantC?.let { "$it °C" } ?: "--", Modifier.weight(1f))
+                        LiveMetric("CARGA", reading.engineLoadPercent?.let { "$it%" } ?: "--", Modifier.weight(1f))
+                        LiveMetric("ACELERADOR", reading.throttlePercent?.let { "$it%" } ?: "--", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = DrivePanel), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, DriveLine)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("VIAGEM AUTOMÁTICA", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Text(if (tripActive) "VIAGEM EM ANDAMENTO" else "Aguardando movimento", color = if (tripActive) DriveGreen else DriveWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(String.format(Locale.getDefault(), "%.2f km registrados nesta sessão", tripDistance), color = DriveWhite, fontSize = 14.sp)
+                            Text("A detecção inicial usa velocidade OBD2. O encerramento ocorre após 3 minutos sem movimento; mantenha o app conectado durante o teste.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                    }
+                }
+                item {
+                    Text("Leituras dependem dos PIDs suportados pelo veículo e pelo adaptador. '--' significa que ainda não recebemos uma resposta válida.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                    Spacer(Modifier.height(10.dp))
                 }
             }
         }
@@ -39,97 +267,27 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DriveCoreDashboard() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = "DriveCore",
-            style = MaterialTheme.typography.headlineLarge
-        )
-        Text(
-            text = "Seu computador de bordo inteligente",
-            style = MaterialTheme.typography.bodyLarge
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("CONEXÃO OBD2", style = MaterialTheme.typography.labelMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Não conectado", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "Conecte um adaptador OBD2 para começar a leitura dos dados do veículo.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+private fun PairedDeviceRow(device: BluetoothDevice, onConnect: () -> Unit) {
+    val label = try { device.name?.takeIf { it.isNotBlank() } ?: "Dispositivo Bluetooth" } catch (_: SecurityException) { "Dispositivo Bluetooth" }
+    Card(colors = CardDefaults.cardColors(containerColor = DrivePanel), shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text(label, color = DriveWhite, fontWeight = FontWeight.SemiBold)
+                Text("Dispositivo pareado", color = DriveMuted, fontSize = 11.sp)
+            }
+            Button(onClick = onConnect, colors = ButtonDefaults.buttonColors(containerColor = DriveWhite, contentColor = DriveBlack)) {
+                Text("CONECTAR")
             }
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
-                title = "Viagens",
-                value = "0",
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                title = "Distância",
-                value = "0,0 km",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
-                title = "Combustível",
-                value = "0,0 L",
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                title = "Gasto",
-                value = "R$ 0,00",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "Próxima etapa: conexão Bluetooth OBD2 e registro automático de viagens.",
-            style = MaterialTheme.typography.bodySmall,
-            lineHeight = 18.sp
-        )
     }
 }
 
 @Composable
-private fun MetricCard(
-    title: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.labelMedium)
-            Text(value, style = MaterialTheme.typography.titleLarge)
+private fun LiveMetric(label: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = DrivePanel), shape = RoundedCornerShape(15.dp), border = androidx.compose.foundation.BorderStroke(1.dp, DriveLine)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, color = DriveMuted, fontSize = 9.sp, letterSpacing = 1.sp)
+            Text(value, color = DriveWhite, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
