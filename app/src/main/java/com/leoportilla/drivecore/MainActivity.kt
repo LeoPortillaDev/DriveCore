@@ -4,10 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -31,15 +27,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,12 +79,6 @@ private fun DriveCoreScreen() {
     var status by remember { mutableStateOf("Pronto para conectar") }
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var showAllDevices by remember { mutableStateOf(false) }
-    var uconnectMenuExpanded by remember { mutableStateOf(false) }
-    var uconnectConnected by remember { mutableStateOf(false) }
-    var uconnectStatus by remember { mutableStateOf("Aguardando conexão com o rádio") }
-    var selectedUconnectAddress by remember {
-        mutableStateOf(context.getSharedPreferences("drivecore", 0).getString("uconnect_address", null))
-    }
     var reading by remember { mutableStateOf(ObdReading()) }
     var connected by remember { mutableStateOf(false) }
     var tripActive by remember { mutableStateOf(false) }
@@ -121,50 +108,6 @@ private fun DriveCoreScreen() {
             }
         } catch (_: SecurityException) {
             status = "Permissão Bluetooth necessária."
-        }
-    }
-
-    DisposableEffect(selectedUconnectAddress, hasPermission) {
-        if (selectedUconnectAddress == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission)) {
-            uconnectConnected = false
-            uconnectStatus = if (selectedUconnectAddress == null) "Selecione o Uconnect" else "Permissão Bluetooth necessária"
-            onDispose { }
-        } else {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(ctx: Context?, intent: Intent?) {
-                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent?.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent?.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    if (device?.address == selectedUconnectAddress) {
-                        when (intent?.action) {
-                            BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                                uconnectConnected = true
-                                uconnectStatus = "Uconnect conectado"
-                            }
-                            BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                                uconnectConnected = false
-                                uconnectStatus = "Uconnect desconectado"
-                            }
-                        }
-                    }
-                }
-            }
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                context.registerReceiver(receiver, filter)
-            }
-            onDispose {
-                try { context.unregisterReceiver(receiver) } catch (_: IllegalArgumentException) { }
-            }
         }
     }
 
@@ -291,44 +234,6 @@ private fun DriveCoreScreen() {
                 }
                 if (devices.isNotEmpty()) {
                     item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = DrivePanel),
-                            shape = RoundedCornerShape(18.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, DriveLine)
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("CONEXÃO AUTOMÁTICA", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
-                                Text("Bluetooth do veículo (Uconnect)", color = DriveWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                val selectedDevice = devices.firstOrNull { it.address == selectedUconnectAddress }
-                                Text(
-                                    selectedDevice?.let { try { it.name ?: it.address } catch (_: SecurityException) { it.address } }
-                                        ?: "Nenhum veículo selecionado",
-                                    color = if (selectedDevice != null) DriveGreen else DriveMuted,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    if (uconnectConnected) "● UCONNECT CONECTADO" else "● ${uconnectStatus.uppercase(Locale.ROOT)}",
-                                    color = if (uconnectConnected) DriveGreen else DriveMuted,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                BoxForUconnectSelector(
-                                    expanded = uconnectMenuExpanded,
-                                    onExpandedChange = { uconnectMenuExpanded = it },
-                                    devices = devices,
-                                    selectedAddress = selectedUconnectAddress,
-                                    onSelect = { device ->
-                                        selectedUconnectAddress = device.address
-                                        context.getSharedPreferences("drivecore", 0).edit()
-                                            .putString("uconnect_address", device.address).apply()
-                                        uconnectMenuExpanded = false
-                                    }
-                                )
-                                Text("Selecione o Bluetooth do Jeep. Para testar, deixe o app aberto e reconecte o rádio; o estado aparecerá aqui.", color = DriveMuted, fontSize = 11.sp, lineHeight = 16.sp)
-                            }
-                        }
-                    }
-                    item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(if (likelyObdDevices.isEmpty()) "DISPOSITIVOS PAREADOS" else "ADAPTADORES OBD2", color = DriveMuted, fontSize = 11.sp, letterSpacing = 1.5.sp)
                             Text(if (showAllDevices) "FILTRAR OBD2" else "VER TODOS", color = DriveGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold,
@@ -382,50 +287,6 @@ private fun DriveCoreScreen() {
     }
 }
 
-@Composable
-private fun BoxForUconnectSelector(
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    devices: List<BluetoothDevice>,
-    selectedAddress: String?,
-    onSelect: (BluetoothDevice) -> Unit
-) {
-    OutlinedButton(onClick = { onExpandedChange(true) }, modifier = Modifier.fillMaxWidth()) {
-        Text("ESCOLHER DISPOSITIVO")
-    }
-    if (expanded) {
-        AlertDialog(
-            onDismissRequest = { onExpandedChange(false) },
-            title = { Text("Escolha o Bluetooth do veículo") },
-            text = {
-                LazyColumn {
-                    items(devices) { device ->
-                        val name = try {
-                            device.name?.takeIf { it.isNotBlank() } ?: device.address
-                        } catch (_: SecurityException) {
-                            device.address
-                        }
-                        TextButton(
-                            onClick = { onSelect(device) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = (if (device.address == selectedAddress) "✓  " else "") + name,
-                                color = if (device.address == selectedAddress) DriveGreen else DriveWhite
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { onExpandedChange(false) }) { Text("FECHAR") }
-            },
-            containerColor = DrivePanel,
-            titleContentColor = DriveWhite,
-            textContentColor = DriveWhite
-        )
-    }
-}
 
 @Composable
 private fun PairedDeviceRow(device: BluetoothDevice, onConnect: () -> Unit) {
