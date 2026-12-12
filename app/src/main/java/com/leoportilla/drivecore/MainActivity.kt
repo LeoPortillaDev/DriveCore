@@ -175,10 +175,16 @@ private fun DriveCoreScreen() {
         Surface(Modifier.fillMaxSize(), color = bg) {
             Column(Modifier.fillMaxSize().background(bg)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 28.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Surface(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(13.dp), color = if (dark) Color(0xFF202B2A) else Color(0xFFE0F0ED), border = BorderStroke(1.dp, if (dark) Color(0xFF42645F) else Color(0xFFB5D8D1)) ) {
+                            Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Text("D", color = if (dark) Green else Color(0xFF167C72), fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        Column {
                         Text("DRIVECORE", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                         Text(when (page) {
                             AppPage.HOME -> "COMPUTADOR DE BORDO"
@@ -187,6 +193,7 @@ private fun DriveCoreScreen() {
                             AppPage.REPORTS -> "RELATÓRIOS"
                             AppPage.SETTINGS -> "CONFIGURAÇÕES"
                         }, color = muted, fontSize = 10.sp, letterSpacing = 1.5.sp)
+                        }
                     }
                     Box {
                         TextButton(onClick = { menuOpen = true }) {
@@ -263,7 +270,7 @@ private fun DriveCoreScreen() {
                                     Text(if (showAllDevices) "MOSTRAR SÓ OBD2" else "MOSTRAR TODOS OS PAREADOS")
                                 }
                             }
-                            items(displayedDevices) { device -> DeviceRow(device, fg, muted) { connectTo(device) } }
+                            items(displayedDevices) { device -> DeviceRow(device, fg, muted, panel) { connectTo(device) } }
                         }
                         item { Text("LEITURAS EM TEMPO REAL", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp) }
                         item {
@@ -321,9 +328,9 @@ private fun Metric(label: String, value: String, modifier: Modifier, fg: Color, 
 }
 
 @Composable
-private fun DeviceRow(device: BluetoothDevice, fg: Color, muted: Color, onConnect: () -> Unit) {
+private fun DeviceRow(device: BluetoothDevice, fg: Color, muted: Color, panel: Color, onConnect: () -> Unit) {
     val label = try { device.name?.takeIf { it.isNotBlank() } ?: "Dispositivo Bluetooth" } catch (_: SecurityException) { "Dispositivo Bluetooth" }
-    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+    Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(14.dp)) {
         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) {
                 Text(label, color = fg, fontWeight = FontWeight.SemiBold)
