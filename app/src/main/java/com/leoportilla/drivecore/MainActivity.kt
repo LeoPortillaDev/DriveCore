@@ -97,7 +97,15 @@ private fun DriveCoreScreen() {
     var routeTrips by remember { mutableStateOf(TripStore(context).recentTrips()) }
     val routePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         routePermission = granted
-        if (granted) ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
+        if (granted && connected) ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
+        else if (!granted) status = "Localização negada. O OBD2 funciona, mas a rota não será gravada."
+    }
+    fun startAutomaticRouteRecording() {
+        if (routePermission) ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
+        else routePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    fun stopAutomaticRouteRecording() {
+        context.startService(Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_STOP))
     }
     LaunchedEffect(page) {
         if (page == AppPage.TRIPS) {
@@ -148,7 +156,10 @@ private fun DriveCoreScreen() {
         manager = Obd2Manager(
             onStatus = { message -> activity.runOnUiThread {
                 status = message
+                val wasConnected = connected
                 connected = message.startsWith("OBD2 pronto")
+                if (connected && !wasConnected) startAutomaticRouteRecording()
+                if (message == "Desconectado") stopAutomaticRouteRecording()
             } },
             onReading = { sample -> activity.runOnUiThread {
                 reading = sample
@@ -277,7 +288,7 @@ private fun DriveCoreScreen() {
                                     Text("ADAPTADOR OBD2", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
                                     Text(status, color = fg, fontSize = 14.sp)
                                     Button(onClick = { openDevicePicker() }, modifier = Modifier.fillMaxWidth()) { Text("BUSCAR DISPOSITIVOS PAREADOS") }
-                                    OutlinedButton(onClick = { manager?.disconnect(); connected = false }, modifier = Modifier.fillMaxWidth()) { Text("DESCONECTAR") }
+                                    OutlinedButton(onClick = { manager?.disconnect(); connected = false; stopAutomaticRouteRecording() }, modifier = Modifier.fillMaxWidth()) { Text("DESCONECTAR") }
                                     Text("O adaptador precisa estar pareado nas configurações Bluetooth do Android.", color = muted, fontSize = 11.sp)
                                 }
                             }
@@ -327,16 +338,7 @@ private fun DriveCoreScreen() {
                         }
                         Text("As preferências ficam salvas neste aparelho.", color = muted, fontSize = 12.sp)
                     }
-                    AppPage.TRIPS -> TripPage(
-                        trips = routeTrips,
-                        active = routeTrips.firstOrNull { it.ended == null },
-                        fg = fg, muted = muted, panel = panel, line = line,
-                        onStart = {
-                            if (!routePermission) routePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                            else ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
-                        },
-                        onStop = { context.startService(Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_STOP)); routeTrips = TripStore(context).recentTrips() }
-                    )
+                    AppPage.TRIPS -> TripPage(trips = routeTrips, active = routeTrips.firstOrNull { it.ended == null }, fg = fg, muted = muted, panel = panel, line = line, obdConnected = connected)
                     AppPage.REPORTS -> InfoPage("RELATÓRIOS", "Os relatórios serão liberados depois que as viagens e os pontos GPS estiverem sendo salvos.", fg, muted, panel, line)
                 }
             }
@@ -346,22 +348,20 @@ private fun DriveCoreScreen() {
 
 
 @Composable
-private fun TripPage(trips: List<TripSummary>, active: TripSummary?, fg: Color, muted: Color, panel: Color, line: Color, onStart: () -> Unit, onStop: () -> Unit) {
+private fun TripPage(trips: List<TripSummary>, active: TripSummary?, fg: Color, muted: Color, panel: Color, line: Color, obdConnected: Boolean) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, line)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("GRAVAÇÃO GPS", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
-                    Text(if (active != null) "● GRAVANDO ROTA" else "Pronto para registrar uma viagem", color = if (active != null) Color(0xFF80CBC4) else fg, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text(if (active != null) String.format(Locale.getDefault(), "%.2f km • %d pontos registrados", active.distanceKm, active.points) else "O GPS registra o trajeto mesmo sem o adaptador OBD2 conectado.", color = muted, fontSize = 13.sp)
-                    if (active == null) Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("INICIAR GRAVAÇÃO") }
-                    else Button(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("ENCERRAR VIAGEM") }
-                    Text("A notificação do Android indica quando a gravação está ativa.", color = muted, fontSize = 11.sp)
+                    Text("GRAVAÇÃO AUTOMÁTICA", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                    Text(if (active != null) "● ROTA SENDO GRAVADA" else if (obdConnected) "Conectado • iniciando GPS" else "Aguardando conexão OBD2", color = if (active != null) Color(0xFF80CBC4) else fg, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(if (active != null) String.format(Locale.getDefault(), "%.2f km • %d pontos GPS", active.distanceKm, active.points) else "A gravação começa automaticamente quando o DriveCore conectar ao adaptador OBD2 do veículo.", color = muted, fontSize = 13.sp)
+                    Text("Ao desconectar o OBD2 pelo aplicativo, a viagem é encerrada e salva no histórico. Durante uma reconexão automática, a gravação continua.", color = muted, fontSize = 11.sp)
                 }
             }
         }
         item { Text("VIAGENS SALVAS", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp) }
-        if (trips.isEmpty()) item { Text("Nenhuma viagem registrada ainda.", color = muted, fontSize = 13.sp) }
+        if (trips.isEmpty()) item { Text("Nenhuma viagem registrada ainda. Conecte o OBD2 para começar.", color = muted, fontSize = 13.sp) }
         items(trips, key = { it.id }) { trip ->
             Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, line)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
