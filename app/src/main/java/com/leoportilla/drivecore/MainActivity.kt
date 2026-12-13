@@ -4,6 +4,7 @@ import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,6 +20,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +93,20 @@ private fun DriveCoreScreen() {
     var previousSampleMs by remember { mutableStateOf<Long?>(null) }
     var previousSpeed by remember { mutableStateOf<Int?>(null) }
     var manager by remember { mutableStateOf<Obd2Manager?>(null) }
+    var routePermission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) }
+    var routeTrips by remember { mutableStateOf(TripStore(context).recentTrips()) }
+    val routePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        routePermission = granted
+        if (granted) ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
+    }
+    LaunchedEffect(page) {
+        if (page == AppPage.TRIPS) {
+            while (true) {
+                routeTrips = TripStore(context).recentTrips()
+                delay(2000)
+            }
+        }
+    }
 
     BackHandler(enabled = page != AppPage.HOME || menuOpen) {
         if (menuOpen) menuOpen = false else page = AppPage.HOME
@@ -309,8 +327,46 @@ private fun DriveCoreScreen() {
                         }
                         Text("As preferências ficam salvas neste aparelho.", color = muted, fontSize = 12.sp)
                     }
-                    AppPage.TRIPS -> InfoPage("HISTÓRICO DE VIAGENS", "O armazenamento permanente e o rastreamento GPS estão na próxima etapa de implementação.", fg, muted, panel, line)
+                    AppPage.TRIPS -> TripPage(
+                        trips = routeTrips,
+                        active = routeTrips.firstOrNull { it.ended == null },
+                        fg = fg, muted = muted, panel = panel, line = line,
+                        onStart = {
+                            if (!routePermission) routePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            else ContextCompat.startForegroundService(context, Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_START))
+                        },
+                        onStop = { context.startService(Intent(context, RouteRecordingService::class.java).setAction(RouteRecordingService.ACTION_STOP)); routeTrips = TripStore(context).recentTrips() }
+                    )
                     AppPage.REPORTS -> InfoPage("RELATÓRIOS", "Os relatórios serão liberados depois que as viagens e os pontos GPS estiverem sendo salvos.", fg, muted, panel, line)
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun TripPage(trips: List<TripSummary>, active: TripSummary?, fg: Color, muted: Color, panel: Color, line: Color, onStart: () -> Unit, onStop: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, line)) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("GRAVAÇÃO GPS", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                    Text(if (active != null) "● GRAVANDO ROTA" else "Pronto para registrar uma viagem", color = if (active != null) Color(0xFF80CBC4) else fg, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(if (active != null) String.format(Locale.getDefault(), "%.2f km • %d pontos registrados", active.distanceKm, active.points) else "O GPS registra o trajeto mesmo sem o adaptador OBD2 conectado.", color = muted, fontSize = 13.sp)
+                    if (active == null) Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("INICIAR GRAVAÇÃO") }
+                    else Button(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("ENCERRAR VIAGEM") }
+                    Text("A notificação do Android indica quando a gravação está ativa.", color = muted, fontSize = 11.sp)
+                }
+            }
+        }
+        item { Text("VIAGENS SALVAS", color = muted, fontSize = 11.sp, letterSpacing = 1.5.sp) }
+        if (trips.isEmpty()) item { Text("Nenhuma viagem registrada ainda.", color = muted, fontSize = 13.sp) }
+        items(trips, key = { it.id }) { trip ->
+            Card(colors = CardDefaults.cardColors(containerColor = panel), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, line)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault()).format(Date(trip.started)), color = fg, fontWeight = FontWeight.SemiBold)
+                    Text(String.format(Locale.getDefault(), "%.2f km • %d pontos GPS%s", trip.distanceKm, trip.points, if (trip.ended == null) " • em andamento" else ""), color = muted, fontSize = 12.sp)
                 }
             }
         }
